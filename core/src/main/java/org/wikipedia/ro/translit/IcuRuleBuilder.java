@@ -3,6 +3,7 @@ package org.wikipedia.ro.translit;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -33,13 +34,68 @@ public final class IcuRuleBuilder {
      */
     public static String buildRules(Map<String, TransliterationValue> langMap, ULocale locale) {
         Map<String, String> simpleOut = buildSimpleOutputMap(langMap, locale);
+        Map<String, Map<String, String>> ahOutputsByChar = buildAhOutputsMap(langMap, locale);
         StringBuilder rules = new StringBuilder();
         Set<String> seenLhs = new HashSet<>();
         for (Map.Entry<String, TransliterationValue> entry : langMap.entrySet()) {
             appendRulesForChar(entry.getKey(), entry.getValue(), null, null,
-                    locale, rules, seenLhs, simpleOut);
+                    locale, rules, seenLhs, simpleOut, ahOutputsByChar);
         }
         return rules.toString();
+    }
+
+    /**
+     * For each character that has an 'ah' (after-context) rule, records its context-specific
+     * output keyed by the following character. Wikipedia's Lua transliteration engine always
+     * evaluates bh/ah context against the ORIGINAL source text, regardless of what has already
+     * been transliterated. ICU's rule engine, however, evaluates lookbehind against
+     * already-transliterated output text (since rules apply left-to-right over the same buffer).
+     * So when character A has an 'ah' override for the immediately following character B, AND B
+     * has a 'bh' rule keyed on A, B's lookbehind must accept EITHER of A's possible outputs
+     * (its plain 'def' output, used everywhere else, or this specific 'ah' override, used only
+     * when A is immediately followed by B) &mdash; not just the plain 'def' output alone. This map
+     * supplies that extra alternative to {@link #lookbehindPattern}.
+     */
+    private static Map<String, Map<String, String>> buildAhOutputsMap(
+            Map<String, TransliterationValue> langMap, ULocale locale) {
+        Map<String, Map<String, String>> out = new HashMap<>();
+        for (Map.Entry<String, TransliterationValue> entry : langMap.entrySet()) {
+            TransliterationValue rule = entry.getValue();
+            if (rule == null || !rule.isObject()) {
+                continue;
+            }
+            TransliterationValue ah = rule.get("ah");
+            if (ah == null || !ah.isObject()) {
+                continue;
+            }
+            Map<String, String> byNextChar = new HashMap<>();
+            for (Map.Entry<String, TransliterationValue> ahEntry : ah.fields().entrySet()) {
+                String output = simpleTextOf(ahEntry.getValue());
+                if (output != null) {
+                    byNextChar.put(ahEntry.getKey(), output);
+                }
+            }
+            if (!byNextChar.isEmpty()) {
+                out.put(UCharacter.toLowerCase(locale, entry.getKey()), byNextChar);
+            }
+        }
+        return out;
+    }
+
+    private static String simpleTextOf(TransliterationValue value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isText()) {
+            return value.asText();
+        }
+        if (value.isObject()) {
+            TransliterationValue def = value.get("def");
+            if (def != null && def.isText()) {
+                return def.asText();
+            }
+        }
+        return null;
     }
 
     private static Map<String, String> buildSimpleOutputMap(
@@ -69,13 +125,13 @@ public final class IcuRuleBuilder {
             String srcChar, TransliterationValue rule,
             String prevCtx, String nextCtx,
             ULocale locale, StringBuilder rules, Set<String> seenLhs,
-            Map<String, String> simpleOut) {
+            Map<String, String> simpleOut, Map<String, Map<String, String>> ahOutputsByChar) {
 
         if (rule == null) {
             return;
         }
         if (rule.isText()) {
-            emitRule(srcChar, rule.asText(), prevCtx, nextCtx, locale, rules, seenLhs, simpleOut);
+            emitRule(srcChar, rule.asText(), prevCtx, nextCtx, locale, rules, seenLhs, simpleOut, ahOutputsByChar);
             return;
         }
         if (!rule.isObject()) {
@@ -88,7 +144,7 @@ public final class IcuRuleBuilder {
                 Map.Entry<String, TransliterationValue> e = it.next();
                 String pCtx = e.getKey().isEmpty() ? " " : e.getKey();
                 appendRulesForChar(srcChar, e.getValue(), pCtx, nextCtx,
-                        locale, rules, seenLhs, simpleOut);
+                        locale, rules, seenLhs, simpleOut, ahOutputsByChar);
             }
         }
 
@@ -98,13 +154,13 @@ public final class IcuRuleBuilder {
                 Map.Entry<String, TransliterationValue> e = it.next();
                 String nCtx = e.getKey().isEmpty() ? " " : e.getKey();
                 appendRulesForChar(srcChar, e.getValue(), prevCtx, nCtx,
-                        locale, rules, seenLhs, simpleOut);
+                        locale, rules, seenLhs, simpleOut, ahOutputsByChar);
             }
         }
 
         TransliterationValue def = rule.get("def");
         if (def != null) {
-            appendRulesForChar(srcChar, def, prevCtx, nextCtx, locale, rules, seenLhs, simpleOut);
+            appendRulesForChar(srcChar, def, prevCtx, nextCtx, locale, rules, seenLhs, simpleOut, ahOutputsByChar);
         }
     }
 
@@ -112,9 +168,9 @@ public final class IcuRuleBuilder {
             String srcChar, String target,
             String prevCtx, String nextCtx,
             ULocale locale, StringBuilder rules, Set<String> seenLhs,
-            Map<String, String> simpleOut) {
+            Map<String, String> simpleOut, Map<String, Map<String, String>> ahOutputsByChar) {
 
-        emitSingleRule(srcChar, target, prevCtx, nextCtx, locale, rules, seenLhs, simpleOut);
+        emitSingleRule(srcChar, target, prevCtx, nextCtx, locale, rules, seenLhs, simpleOut, ahOutputsByChar);
 
         // Explicit uppercase rule: ICU4J's automatic case handling is not reliable
         // for Cyrillic in rule-based transliterators, so generate uppercase explicitly.
@@ -124,7 +180,7 @@ public final class IcuRuleBuilder {
         // entire rule set. The practical impact is minimal.
         String upperSrc = UCharacter.toUpperCase(locale, srcChar);
         if (!upperSrc.equals(srcChar) && upperSrc.codePointCount(0, upperSrc.length()) == 1) {
-            emitSingleRule(upperSrc, ucfirst(target), prevCtx, nextCtx, locale, rules, seenLhs, simpleOut);
+            emitSingleRule(upperSrc, ucfirst(target), prevCtx, nextCtx, locale, rules, seenLhs, simpleOut, ahOutputsByChar);
         }
     }
 
@@ -132,11 +188,11 @@ public final class IcuRuleBuilder {
             String srcChar, String target,
             String prevCtx, String nextCtx,
             ULocale locale, StringBuilder rules, Set<String> seenLhs,
-            Map<String, String> simpleOut) {
+            Map<String, String> simpleOut, Map<String, Map<String, String>> ahOutputsByChar) {
 
         StringBuilder lhs = new StringBuilder();
         if (prevCtx != null && !prevCtx.isEmpty()) {
-            lhs.append(lookbehindPattern(prevCtx, locale, simpleOut)).append(" { ");
+            lhs.append(lookbehindPattern(prevCtx, locale, simpleOut, srcChar, ahOutputsByChar)).append(" { ");
         }
         lhs.append(ruleEscape(srcChar));
         if (nextCtx != null && !nextCtx.isEmpty()) {
@@ -167,19 +223,41 @@ public final class IcuRuleBuilder {
         return new String(Character.toChars(upperCp)) + rest;
     }
 
-    private static String lookbehindPattern(String ctx, ULocale locale, Map<String, String> simpleOut) {
+    private static String lookbehindPattern(
+            String ctx, ULocale locale, Map<String, String> simpleOut,
+            String currentSrcChar, Map<String, Map<String, String>> ahOutputsByChar) {
         // ICU evaluates rules left-to-right, so lookbehind sees text that may already be
         // transliterated. We therefore map source context through the simple output map first.
         if (ctx.equals(" ")) {
             return "' '";
         }
         String lower = UCharacter.toLowerCase(locale, ctx);
+
+        Set<String> lastChars = new LinkedHashSet<>();
         String translated = simpleOut.get(lower);
-        if (translated == null || translated.isEmpty()) {
+        if (translated != null && !translated.isEmpty()) {
+            lastChars.add(translated.substring(translated.length() - 1));
+        }
+        // The preceding character may itself have an 'ah' override specific to the character we
+        // are currently defining a rule for (e.g. Armenian ո before ււ outputs 'u' instead of its
+        // usual 'o'). Since the real Lua module's bh check always targets the ORIGINAL preceding
+        // character regardless of which of its own rules actually fired, accept either of its
+        // possible outputs here rather than only its plain 'def' output.
+        Map<String, String> ahOutputs = ahOutputsByChar.get(lower);
+        if (ahOutputs != null) {
+            String chained = ahOutputs.get(currentSrcChar);
+            if (chained != null && !chained.isEmpty()) {
+                lastChars.add(chained.substring(chained.length() - 1));
+            }
+        }
+
+        if (lastChars.isEmpty()) {
             return caseExpandedPattern(ctx, locale);
         }
-        String lastCh = translated.substring(translated.length() - 1);
-        return caseExpandedPattern(lastCh, ULocale.ENGLISH);
+        if (lastChars.size() == 1) {
+            return caseExpandedPattern(lastChars.iterator().next(), ULocale.ENGLISH);
+        }
+        return caseExpandedSetPattern(lastChars, ULocale.ENGLISH);
     }
 
     private static String lookaheadPattern(String ctx, ULocale locale) {
@@ -196,6 +274,19 @@ public final class IcuRuleBuilder {
             return ruleEscape(ch);
         }
         return "[" + setEscape(ch) + setEscape(upper) + "]";
+    }
+
+    private static String caseExpandedSetPattern(Set<String> chars, ULocale locale) {
+        StringBuilder sb = new StringBuilder("[");
+        for (String ch : chars) {
+            sb.append(setEscape(ch));
+            String upper = UCharacter.toUpperCase(locale, ch);
+            if (!ch.equals(upper)) {
+                sb.append(setEscape(upper));
+            }
+        }
+        sb.append("]");
+        return sb.toString();
     }
 
     static String ruleEscape(String s) {
