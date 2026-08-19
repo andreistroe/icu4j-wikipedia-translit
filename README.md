@@ -33,9 +33,9 @@ Then declare the core dependency in your `pom.xml`:
 
 ```xml
 <dependency>
-  <groupId>org.wikipedia.ro</groupId>
+  <groupId>io.github.andreistroe</groupId>
   <artifactId>icu4j-wikipedia-translit-core</artifactId>
-  <version>1.0.0</version>
+  <version>1.0.1</version>
 </dependency>
 ```
 
@@ -43,9 +43,9 @@ If you also need JSON loading support, add the optional JSON module:
 
 ```xml
 <dependency>
-  <groupId>org.wikipedia.ro</groupId>
+  <groupId>io.github.andreistroe</groupId>
   <artifactId>icu4j-wikipedia-translit-json</artifactId>
-  <version>1.0.0</version>
+  <version>1.0.1</version>
 </dependency>
 ```
 
