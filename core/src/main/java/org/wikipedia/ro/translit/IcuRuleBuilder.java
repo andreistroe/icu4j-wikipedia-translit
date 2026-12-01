@@ -22,6 +22,42 @@ public final class IcuRuleBuilder {
     private static final String RULE_METACHARACTERS = "{}><()=!@~&|^[];$#'\\_: \t\n\r";
     private static final String SET_METACHARACTERS = "[]\\^-'";
 
+    /**
+     * Code points that count as a word boundary in context rules: the space plus every dash.
+     * Wikipedia's Lua module treats any dash like a space, so a letter right after a dash is
+     * the first letter of a word and a letter right before it is the last letter of a word.
+     */
+    private static final int[] WORD_SEPARATOR_CODE_POINTS = {
+        0x0020, // space
+        0x002D, // hyphen-minus
+        0x058A, // Armenian hyphen
+        0x05BE, // Hebrew maqaf
+        0x1806, // Mongolian todo soft hyphen
+        0x2010, // hyphen
+        0x2011, // non-breaking hyphen
+        0x2012, // figure dash
+        0x2013, // en dash
+        0x2014, // em dash
+        0x2015, // horizontal bar
+        0x2212, // minus sign
+        0x2E3A, // two-em dash
+        0x2E3B, // three-em dash
+        0xFE58, // small em dash
+        0xFE63, // small hyphen-minus
+        0xFF0D  // fullwidth hyphen-minus
+    };
+
+    /** ICU set pattern matching a space or any dash (all code points are BMP). */
+    private static final String WORD_BOUNDARY_PATTERN = buildWordBoundaryPattern();
+
+    private static String buildWordBoundaryPattern() {
+        StringBuilder sb = new StringBuilder("[");
+        for (int cp : WORD_SEPARATOR_CODE_POINTS) {
+            sb.append(String.format("\\u%04X", cp));
+        }
+        return sb.append(']').toString();
+    }
+
     private IcuRuleBuilder() {
     }
 
@@ -229,7 +265,7 @@ public final class IcuRuleBuilder {
         // ICU evaluates rules left-to-right, so lookbehind sees text that may already be
         // transliterated. We therefore map source context through the simple output map first.
         if (ctx.equals(" ")) {
-            return "' '";
+            return WORD_BOUNDARY_PATTERN;
         }
         String lower = UCharacter.toLowerCase(locale, ctx);
 
@@ -263,7 +299,7 @@ public final class IcuRuleBuilder {
     private static String lookaheadPattern(String ctx, ULocale locale) {
         // Lookahead still sees original source characters, so no source->target mapping is needed.
         if (ctx.equals(" ")) {
-            return "' '";
+            return WORD_BOUNDARY_PATTERN;
         }
         return caseExpandedPattern(ctx, locale);
     }

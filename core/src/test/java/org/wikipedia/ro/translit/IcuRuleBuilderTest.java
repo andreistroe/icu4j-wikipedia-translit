@@ -67,5 +67,24 @@ public class IcuRuleBuilderTest {
         assertEquals(" wo", t.transliterate(" ab")); // word-start: 'a' takes its 'bh' branch ("wo"), 'b' still deletes
         assertEquals("xoc", t.transliterate("xac")); // 'a' not followed by 'b': plain 'def', 'b' rule irrelevant
     }
-}
 
+    @Test
+    public void dashesActAsWordBoundariesInBeforeAndAfterContexts() {
+        Map<String, TransliterationValue> langMap = new LinkedHashMap<>();
+        // 'a': "y" normally, "x" at word start (bh), "z" at word end (ah).
+        langMap.put("a", TransliterationValue.object(Map.of(
+                "def", TransliterationValue.text("y"),
+                "bh", TransliterationValue.object(Map.of("", TransliterationValue.text("x"), " ", TransliterationValue.text("x"))),
+                "ah", TransliterationValue.object(Map.of("", TransliterationValue.text("z"), " ", TransliterationValue.text("z"))))));
+        langMap.put("b", TransliterationValue.text("b"));
+
+        String rules = IcuRuleBuilder.buildRules(langMap, ULocale.ENGLISH);
+        Transliterator t = Transliterator.createFromRules("Test", rules, Transliterator.FORWARD);
+
+        assertEquals("byb", t.transliterate("bab"));           // mid-word: unaffected
+        assertEquals("b-xb", t.transliterate("b-ab"));         // after a hyphen: word start
+        assertEquals("bz-b", t.transliterate("ba-b")); // before a hyphen: word end
+        assertEquals("b\u2013xb", t.transliterate("b\u2013ab")); // en dash: word start
+        assertEquals("bz\u2014b", t.transliterate("ba\u2014b"));  // em dash: word end
+    }
+}
