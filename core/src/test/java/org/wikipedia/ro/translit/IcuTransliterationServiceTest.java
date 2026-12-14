@@ -35,9 +35,11 @@ public class IcuTransliterationServiceTest {
             "    ['\u0430'] = 'a', ['\u0431'] = 'b', ['\u0432'] = 'v', ['\u0434'] = 'd',\n" +
             "    ['\u0456'] = 'i', ['\u043a'] = 'k', ['\u043b'] = 'l', ['\u043e'] = 'o',\n" +
             "    ['\u0440'] = 'r', ['\u0441'] = 's', ['\u0448'] = '\u0219', ['\u044c'] = '',\n" +
+            "    ['\u0439'] = 'i', ['\u0446'] = '\u021b', ['\u0444'] = 'f',\n" +
             "    ['\u0438'] = { def = '\u00e2', bh = { [''] = '\u00ee', [' '] = '\u00ee' },\n" +
             "      ah = { [''] = '\u00ee', [' '] = '\u00ee' } },\n" +
-            "    ['\u044f'] = { def = 'ea', bh = { [''] = 'ia', [' '] = 'ia' } }\n" +
+            "    ['\u044f'] = { def = 'ea', bh = { [''] = 'ia', [' '] = 'ia',\n" +
+            "      ['\u0439'] = 'ia', ['\u0456'] = 'a', ['\u044c'] = 'ia' } }\n" +
             "  },\n" +
             "  ['hy'] = {\n" +
             "    ['\u0561'] = 'a', ['\u0575'] = 'i', ['\u0580'] = 'r', ['\u0574'] = 'm',\n" +
@@ -141,5 +143,25 @@ public class IcuTransliterationServiceTest {
     public void dashAtStartOrEndOfTextStillWorks() {
         assertEquals("-ia", service.transliterate("-\u044f", "uk"));
         assertEquals("r\u00ee-", service.transliterate("\u0440\u0438-", "uk"));
+    }
+
+    /** й and і both give "i", but я after them must still follow the ORIGINAL letter. */
+    @Test
+    public void yaAfterLettersWithSameOutputFollowsOriginalLetter() {
+        // Філіція
+        assertEquals("Fili\u021bia", service.transliterate(
+                "\u0424\u0456\u043b\u0456\u0446\u0456\u044f", "uk"));
+        assertEquals("FILI\u021aIA", service.transliterate(
+                "\u0424\u0406\u041b\u0406\u0426\u0406\u042f", "uk"));
+        // Лойя
+        assertEquals("Loiia", service.transliterate("\u041b\u043e\u0439\u044f", "uk"));
+    }
+
+    /** ь has no output, so я after it can only be recognized from the source text. */
+    @Test
+    public void yaAfterSoftSignFollowsOriginalLetter() {
+        // Ільяшівка
+        assertEquals("Ilia\u0219ivka", service.transliterate(
+                "\u0406\u043b\u044c\u044f\u0448\u0456\u0432\u043a\u0430", "uk"));
     }
 }

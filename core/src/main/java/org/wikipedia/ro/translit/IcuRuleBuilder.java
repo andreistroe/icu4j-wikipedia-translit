@@ -73,11 +73,101 @@ public final class IcuRuleBuilder {
         Map<String, Map<String, String>> ahOutputsByChar = buildAhOutputsMap(langMap, locale);
         StringBuilder rules = new StringBuilder();
         Set<String> seenLhs = new HashSet<>();
+        Map<String, Set<String>> pairedBhKeys = appendPairRules(langMap, locale, rules, seenLhs);
         for (Map.Entry<String, TransliterationValue> entry : langMap.entrySet()) {
             appendRulesForChar(entry.getKey(), entry.getValue(), null, null,
+                    pairedBhKeys.getOrDefault(entry.getKey(), Set.of()),
                     locale, rules, seenLhs, simpleOut, ahOutputsByChar);
         }
         return rules.toString();
+    }
+
+    /**
+     * Emits two-character rules for 'bh' contexts, so that they match the ORIGINAL preceding
+     * character as the Lua module does, instead of a lookbehind on its transliteration.
+     * Lookbehind cannot tell apart preceding characters with the same output (Ukrainian
+     * й and і both give "i", but я after them gives "ia" and "a") and never matches a
+     * preceding character whose output is empty (ь before я).
+     *
+     * <p>A pair is only emitted when the preceding character's output does not depend on its
+     * own context (no 'bh', and no 'ah' for the current character); other cases keep the
+     * lookbehind rules. The pair rules are emitted first so ICU tries them before the
+     * single-character rules of the preceding character.
+     *
+     * @return for each current character, the 'bh' keys now handled by pair rules
+     */
+    private static Map<String, Set<String>> appendPairRules(
+            Map<String, TransliterationValue> langMap, ULocale locale,
+            StringBuilder rules, Set<String> seenLhs) {
+        Map<String, Set<String>> paired = new HashMap<>();
+        for (Map.Entry<String, TransliterationValue> entry : langMap.entrySet()) {
+            String srcChar = entry.getKey();
+            TransliterationValue rule = entry.getValue();
+            TransliterationValue bh = rule != null && rule.isObject() ? rule.get("bh") : null;
+            if (bh == null || !bh.isObject()) {
+                continue;
+            }
+            for (Map.Entry<String, TransliterationValue> bhEntry : bh.fields().entrySet()) {
+                String prevChar = bhEntry.getKey();
+                TransliterationValue target = bhEntry.getValue();
+                if (prevChar.isBlank() || target == null || !target.isText()) {
+                    continue;
+                }
+                String prevOutput = contextFreeOutputBefore(langMap.get(prevChar), srcChar);
+                if (prevOutput == null) {
+                    continue;
+                }
+                for (String prev : caseVariants(prevChar, locale)) {
+                    String prevTarget = prev.equals(prevChar) ? prevOutput : ucfirst(prevOutput);
+                    for (String cur : caseVariants(srcChar, locale)) {
+                        String curTarget = cur.equals(srcChar) ? target.asText() : ucfirst(target.asText());
+                        String lhs = ruleEscape(prev + cur);
+                        if (seenLhs.add(lhs)) {
+                            rules.append(lhs).append(" > ");
+                            String output = prevTarget + curTarget;
+                            if (!output.isEmpty()) {
+                                rules.append(ruleEscape(output));
+                            }
+                            rules.append(" ;\n");
+                        }
+                    }
+                }
+                paired.computeIfAbsent(srcChar, k -> new HashSet<>()).add(prevChar);
+            }
+        }
+        return paired;
+    }
+
+    /**
+     * Output of the preceding character when followed by {@code nextChar}, or null if that
+     * output depends on further context and a pair rule would therefore be unsafe.
+     */
+    private static String contextFreeOutputBefore(TransliterationValue prevRule, String nextChar) {
+        if (prevRule == null) {
+            return null;
+        }
+        if (prevRule.isText()) {
+            return prevRule.asText();
+        }
+        if (!prevRule.isObject() || prevRule.get("bh") != null) {
+            return null;
+        }
+        TransliterationValue ah = prevRule.get("ah");
+        if (ah != null && ah.isObject() && ah.fields().containsKey(nextChar)) {
+            return null;
+        }
+        TransliterationValue def = prevRule.get("def");
+        return def != null && def.isText() ? def.asText() : null;
+    }
+
+    private static Set<String> caseVariants(String ch, ULocale locale) {
+        Set<String> variants = new LinkedHashSet<>();
+        variants.add(ch);
+        String upper = UCharacter.toUpperCase(locale, ch);
+        if (upper.codePointCount(0, upper.length()) == 1) {
+            variants.add(upper);
+        }
+        return variants;
     }
 
     /**
@@ -159,7 +249,7 @@ public final class IcuRuleBuilder {
 
     private static void appendRulesForChar(
             String srcChar, TransliterationValue rule,
-            String prevCtx, String nextCtx,
+            String prevCtx, String nextCtx, Set<String> pairedBhKeys,
             ULocale locale, StringBuilder rules, Set<String> seenLhs,
             Map<String, String> simpleOut, Map<String, Map<String, String>> ahOutputsByChar) {
 
@@ -178,8 +268,11 @@ public final class IcuRuleBuilder {
         if (bh != null && bh.isObject()) {
             for (Iterator<Map.Entry<String, TransliterationValue>> it = bh.fields().entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<String, TransliterationValue> e = it.next();
+                if (pairedBhKeys.contains(e.getKey())) {
+                    continue;
+                }
                 String pCtx = e.getKey().isEmpty() ? " " : e.getKey();
-                appendRulesForChar(srcChar, e.getValue(), pCtx, nextCtx,
+                appendRulesForChar(srcChar, e.getValue(), pCtx, nextCtx, Set.of(),
                         locale, rules, seenLhs, simpleOut, ahOutputsByChar);
             }
         }
@@ -189,14 +282,14 @@ public final class IcuRuleBuilder {
             for (Iterator<Map.Entry<String, TransliterationValue>> it = ah.fields().entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<String, TransliterationValue> e = it.next();
                 String nCtx = e.getKey().isEmpty() ? " " : e.getKey();
-                appendRulesForChar(srcChar, e.getValue(), prevCtx, nCtx,
+                appendRulesForChar(srcChar, e.getValue(), prevCtx, nCtx, Set.of(),
                         locale, rules, seenLhs, simpleOut, ahOutputsByChar);
             }
         }
 
         TransliterationValue def = rule.get("def");
         if (def != null) {
-            appendRulesForChar(srcChar, def, prevCtx, nextCtx, locale, rules, seenLhs, simpleOut, ahOutputsByChar);
+            appendRulesForChar(srcChar, def, prevCtx, nextCtx, Set.of(), locale, rules, seenLhs, simpleOut, ahOutputsByChar);
         }
     }
 
